@@ -2,18 +2,19 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.terminal.SearchMatch
 import com.example.core.terminal.TermColor
 import com.example.core.terminal.TerminalCell
 import com.example.core.terminal.TerminalScreenSnapshot
@@ -55,6 +57,8 @@ import com.example.core.tui.TerminalKeyEvent
 import com.example.ui.theme.CursorStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.TerminalColorScheme
+import com.example.ui.theme.TermuxAmber
+import com.example.ui.theme.TermuxEmerald
 import kotlinx.coroutines.delay
 import kotlin.math.floor
 
@@ -69,13 +73,19 @@ fun TerminalCanvas(
     onSpecialKey: (TerminalKeyEvent) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onOpenContextMenu: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isFocused: Boolean = true,
+    showFocusBorder: Boolean = false,
+    onFocused: () -> Unit = {},
+    searchQuery: String = "",
+    searchMatches: List<SearchMatch> = emptyList(),
+    activeSearchMatch: SearchMatch? = null
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
     val charStyle = remember(fontSizeSp) {
         TextStyle(
@@ -95,36 +105,67 @@ fun TerminalCanvas(
     val cellH = cellMetrics.second
 
     var blinkVisible by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isFocused) {
+        if (!isFocused) {
+            blinkVisible = false
+            return@LaunchedEffect
+        }
         while (true) {
+            blinkVisible = true
             delay(530)
-            blinkVisible = !blinkVisible
+            blinkVisible = false
+            delay(530)
         }
     }
 
-    // Auto-scroll to bottom on new output
-    LaunchedEffect(snapshot.version) {
-        if (!snapshot.isAlternateScreen) {
-            scrollState.scrollTo(scrollState.maxValue)
+    // Auto-scroll to bottom on new output when not searching
+    LaunchedEffect(snapshot.version, snapshot.lines.size, searchQuery.isEmpty()) {
+        if (!snapshot.isAlternateScreen && searchQuery.isEmpty() && snapshot.lines.isNotEmpty()) {
+            listState.scrollToItem(snapshot.lines.lastIndex)
         }
     }
 
-    // Sentinel technique so Android IME Backspace always fires reliably even on empty field!
+    // Scroll to active search match
+    LaunchedEffect(activeSearchMatch) {
+        if (activeSearchMatch != null && activeSearchMatch.lineIndex in snapshot.lines.indices) {
+            listState.animateScrollToItem(activeSearchMatch.lineIndex)
+        }
+    }
+
     val sentinel = "\u200B"
     var imeText by remember { mutableStateOf(sentinel) }
+
+    val borderModifier = if (showFocusBorder) {
+        Modifier.border(
+            width = if (isFocused) 1.5.dp else 0.75.dp,
+            color = if (isFocused) scheme.cursor.copy(alpha = 0.8f) else scheme.foreground.copy(alpha = 0.14f)
+        )
+    } else {
+        Modifier
+    }
+
+    val matchesByLine = remember(searchMatches) {
+        if (searchMatches.isEmpty()) emptyMap()
+        else searchMatches.groupBy { it.lineIndex }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(scheme.background)
+            .then(borderModifier)
             .testTag("terminal_canvas")
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
+                        onFocused()
                         focusRequester.requestFocus()
                         keyboardController?.show()
                     },
-                    onLongPress = { onOpenContextMenu() }
+                    onLongPress = {
+                        onFocused()
+                        onOpenContextMenu()
+                    }
                 )
             }
             .pointerInput(fontSizeSp) {
@@ -193,18 +234,28 @@ fun TerminalCanvas(
                 }
         )
 
-        val renderedLines = remember(snapshot.version, scheme.id) {
-            snapshot.lines.map { cells -> buildStyledLine(cells, scheme) }
+        val cursorAbsoluteRow = if (snapshot.isAlternateScreen) {
+            snapshot.cursorRow
+        } else {
+            snapshot.scrollbackCount + snapshot.cursorRow
         }
 
-        Column(
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = !snapshot.isAlternateScreen,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 8.dp, vertical = 4.dp)
-                .then(if (!snapshot.isAlternateScreen) Modifier.verticalScroll(scrollState) else Modifier)
         ) {
-            renderedLines.forEachIndexed { rowIdx, annotated ->
-                val isCursorRow = snapshot.cursorVisible && rowIdx == snapshot.cursorRow
+            itemsIndexed(
+                items = snapshot.lines,
+                key = { idx, _ -> idx }
+            ) { rowIdx, cells ->
+                val lineMatches = matchesByLine[rowIdx]
+                val annotated = remember(cells, scheme.id, lineMatches, activeSearchMatch) {
+                    buildStyledLine(cells, scheme, lineMatches, activeSearchMatch)
+                }
+                val isCursorRow = isFocused && snapshot.cursorVisible && rowIdx == cursorAbsoluteRow
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = annotated,
@@ -240,12 +291,21 @@ fun TerminalCanvas(
     }
 }
 
-private fun buildStyledLine(cells: List<TerminalCell>, scheme: TerminalColorScheme): AnnotatedString {
+private fun buildStyledLine(
+    cells: List<TerminalCell>,
+    scheme: TerminalColorScheme,
+    lineMatches: List<SearchMatch>?,
+    activeMatch: SearchMatch?
+): AnnotatedString {
     var lastUsed = -1
     for (i in cells.indices) {
         if (cells[i].ch != ' ' || cells[i].style.bg != TermColor.Default || cells[i].style.inverse) {
             lastUsed = i
         }
+    }
+    if (!lineMatches.isNullOrEmpty()) {
+        val maxMatchEnd = lineMatches.maxOf { it.endCol } - 1
+        if (maxMatchEnd > lastUsed) lastUsed = maxMatchEnd.coerceAtMost(cells.lastIndex)
     }
     if (lastUsed < 0) return AnnotatedString(" ")
 
@@ -284,6 +344,26 @@ private fun buildStyledLine(cells: List<TerminalCell>, scheme: TerminalColorSche
                 start,
                 end
             )
+        }
+
+        // Overlay search match highlights
+        if (!lineMatches.isNullOrEmpty()) {
+            for (m in lineMatches) {
+                val s = m.startCol.coerceIn(0, length)
+                val e = m.endCol.coerceIn(s, length)
+                if (e > s) {
+                    val isActive = m == activeMatch
+                    addStyle(
+                        SpanStyle(
+                            background = if (isActive) TermuxEmerald else TermuxAmber.copy(alpha = 0.55f),
+                            color = Color(0xFF0B0E11),
+                            fontWeight = FontWeight.Bold
+                        ),
+                        s,
+                        e
+                    )
+                }
+            }
         }
     }
 }

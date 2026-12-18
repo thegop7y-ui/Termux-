@@ -25,12 +25,18 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +84,12 @@ fun TermuxDrawerContent(
     onCloseSession: (String) -> Unit,
     onOpenPackages: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenEmulatorStudio: () -> Unit,
+    onOpenCodeStudio: () -> Unit,
+    onOpenWebStudio: () -> Unit,
+    onOpenX11Desktop: () -> Unit,
+    onOpenSystemMonitor: () -> Unit,
+    onExportLog: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHelp: () -> Unit,
     onToggleKeyboard: () -> Unit,
@@ -88,9 +100,10 @@ fun TermuxDrawerContent(
     var renameText by remember { mutableStateOf("") }
 
     ModalDrawerSheet(
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
         drawerContainerColor = TermuxSurface,
         drawerContentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.width(304.dp)
+        modifier = Modifier.width(308.dp)
     ) {
         Column(
             modifier = Modifier
@@ -129,12 +142,12 @@ fun TermuxDrawerContent(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Termux++",
+                                text = "TermPlus",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "$installedCount paquets • C++20 & Python 3",
+                                text = "$installedCount paquets • Pro v2.2 Web+X11",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -183,15 +196,15 @@ fun TermuxDrawerContent(
 
                     Surface(
                         color = if (isActive) TermuxEmerald.copy(alpha = 0.14f) else TermuxSurfaceElevated,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
                                 width = 1.dp,
                                 color = if (isActive) TermuxEmerald.copy(alpha = 0.55f) else TermuxBorder,
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(16.dp)
                             )
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onSelectSession(session.id) }
                     ) {
                         Row(
@@ -227,17 +240,15 @@ fun TermuxDrawerContent(
                                 onClick = {
                                     renamingSession = session
                                     renameText = name
-                                },
-                                modifier = Modifier.size(34.dp)
+                                }
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Renommer", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Edit, contentDescription = "Renommer", modifier = Modifier.size(18.dp))
                             }
                             if (sessions.size > 1) {
                                 IconButton(
-                                    onClick = { onCloseSession(session.id) },
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = { onCloseSession(session.id) }
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Fermer session", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Close, contentDescription = "Fermer session", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -258,9 +269,59 @@ fun TermuxDrawerContent(
 
                 item {
                     DrawerActionItem(
+                        icon = Icons.Default.Language,
+                        title = "Web Studio & Browser",
+                        subtitle = "Vite + TS, Node.js, Python & aperçu web",
+                        accent = TermuxCyan,
+                        modifier = Modifier.testTag("drawer_web_studio"),
+                        onClick = onOpenWebStudio
+                    )
+                }
+                item {
+                    DrawerActionItem(
+                        icon = Icons.Default.DesktopWindows,
+                        title = "Bureau Termux:X11",
+                        subtitle = "Serveur :0 (TCP 6000) & pont externe",
+                        accent = TermuxEmerald,
+                        modifier = Modifier.testTag("drawer_x11_desktop"),
+                        onClick = onOpenX11Desktop
+                    )
+                }
+                item {
+                    DrawerActionItem(
+                        icon = Icons.Default.SportsEsports,
+                        title = "Emulator Studio",
+                        subtitle = "CHIP-8 (64×32) & TinyVM CPU",
+                        accent = TermuxEmerald,
+                        modifier = Modifier.testTag("drawer_emulator_studio"),
+                        onClick = onOpenEmulatorStudio
+                    )
+                }
+                item {
+                    DrawerActionItem(
+                        icon = Icons.Default.Tune,
+                        title = "Code Studio IDE",
+                        subtitle = "Éditeur numéroté, coloration & Run",
+                        accent = TermuxCyan,
+                        modifier = Modifier.testTag("drawer_code_studio"),
+                        onClick = onOpenCodeStudio
+                    )
+                }
+                item {
+                    DrawerActionItem(
+                        icon = Icons.Default.Speed,
+                        title = "Moniteur Système",
+                        subtitle = "RAM, stockage, batterie, IP & palette",
+                        accent = TermuxEmerald,
+                        modifier = Modifier.testTag("drawer_sysmon"),
+                        onClick = onOpenSystemMonitor
+                    )
+                }
+                item {
+                    DrawerActionItem(
                         icon = Icons.Default.Inventory2,
                         title = "Gestionnaire pkg",
-                        subtitle = "Installer Python, C++, Git, Curl...",
+                        subtitle = "39 paquets (Vite, TS, Python, C++, X11...)",
                         accent = TermuxEmerald,
                         modifier = Modifier.testTag("drawer_packages"),
                         onClick = onOpenPackages
@@ -274,6 +335,16 @@ fun TermuxDrawerContent(
                         accent = TermuxCyan,
                         modifier = Modifier.testTag("drawer_files"),
                         onClick = onOpenFiles
+                    )
+                }
+                item {
+                    DrawerActionItem(
+                        icon = Icons.Default.SaveAlt,
+                        title = "Exporter le journal",
+                        subtitle = "Sauvegarder la session dans ~/logs/",
+                        accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("drawer_export_log"),
+                        onClick = onExportLog
                     )
                 }
                 item {
@@ -378,9 +449,9 @@ private fun DrawerActionItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(20.dp))

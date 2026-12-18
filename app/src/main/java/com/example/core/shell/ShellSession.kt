@@ -5,12 +5,24 @@ import android.content.Context
 import android.os.Build
 import android.os.StatFs
 import com.example.core.cpp.CppToolchain
+import com.example.core.emulator.TinyVmAssembler
+import com.example.core.emulator.TinyVmEngine
 import com.example.core.fs.TermuxEnvironment
 import com.example.core.packages.PackageRepository
 import com.example.core.python.PythonRuntime
 import com.example.core.terminal.AnsiTerminalEmulator
 import com.example.core.tools.AndroidBridge
+import com.example.core.tools.ExtraCliTools
+import com.example.core.tools.LocalHttpServer
+import com.example.core.tools.NetAndTextTools
 import com.example.core.tools.ToolsExecutor
+import com.example.core.tools.TypeScriptTranspiler
+import com.example.core.tools.WebSiteScaffolder
+import com.example.core.tools.WebStack
+import com.example.core.x11.X11AppKind
+import com.example.core.x11.X11DisplayConfig
+import com.example.core.x11.X11Server
+import com.example.core.tui.CMatrixTui
 import com.example.core.tui.HtopTui
 import com.example.core.tui.NanoEditorTui
 import com.example.core.tui.TerminalKeyEvent
@@ -34,6 +46,27 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
+sealed interface ShellUiAction {
+    data class OpenChip8(val romPath: String? = null) : ShellUiAction
+    data class OpenTinyVm(val asmPath: String? = null) : ShellUiAction
+    data class OpenCodeStudio(val filePath: String? = null) : ShellUiAction
+    data object OpenSystemMonitor : ShellUiAction
+    data class OpenX11(val appKind: X11AppKind? = null, val external: Boolean = false) : ShellUiAction
+    data object StopX11 : ShellUiAction
+    data class SplitPane(val mode: String) : ShellUiAction
+    data object NewSession : ShellUiAction
+    data class StartWebServer(
+        val projectDir: String,
+        val stack: WebStack,
+        val port: Int,
+        val openBrowser: Boolean = true
+    ) : ShellUiAction
+    data object StopWebServer : ShellUiAction
+    data class OpenBrowser(val url: String? = null) : ShellUiAction
+    data object OpenWebStudio : ShellUiAction
+    data object OpenPackages : ShellUiAction
+}
+
 class ShellSession(
     val id: String,
     initialName: String,
@@ -43,7 +76,8 @@ class ShellSession(
     private val bridge: AndroidBridge,
     private val scope: CoroutineScope,
     private val sessionNamesProvider: () -> List<String>,
-    private val onCloseRequested: (String) -> Unit
+    private val onCloseRequested: (String) -> Unit,
+    private val onUiAction: (ShellUiAction) -> Unit = {}
 ) {
     val terminal = AnsiTerminalEmulator()
     private val tools = ToolsExecutor(context, env, bridge)
@@ -70,6 +104,7 @@ class ShellSession(
 
     // Active foreground execution / TUI state
     private var activeNano: NanoEditorTui? = null
+    private var activeHttpServer: LocalHttpServer? = null
     private var activeJob: Job? = null
     private var cancelFlag = AtomicBoolean(false)
     private var stdinWaiter: CompletableDeferred<String?>? = null
@@ -167,6 +202,8 @@ class ShellSession(
         if (event is TerminalKeyEvent.Ctrl && event.key.lowercaseChar() == 'c') {
             if (_isRunningCommand.value) {
                 cancelFlag.set(true)
+                activeHttpServer?.stop()
+                activeHttpServer = null
                 stdinWaiter?.complete(null)
                 stdinWaiter = null
                 rawKeyQueue.trySend(event)
@@ -324,7 +361,14 @@ class ShellSession(
                 "echo", "export", "env", "clear", "history", "pkg", "apt", "nano", "vim",
                 "python", "python3", "pip", "g++", "clang++", "gcc", "clang", "make", "git",
                 "curl", "wget", "sqlite3", "neofetch", "htop", "jq", "bc", "tree", "figlet",
-                "zip", "unzip", "tar", "ssh-keygen", "termux-info", "help", "man", "exit"
+                "zip", "unzip", "tar", "ssh-keygen", "termux-info", "help", "man", "exit",
+                "chip8", "asm", "emu", "ide", "code", "sysmon", "tmux", "cmatrix", "cowsay",
+                "ping", "nslookup", "ip", "ss", "netstat", "http-server", "diff", "cut", "tr",
+                "tac", "hexedit", "termux-x11", "startx11", "x11", "x11-stop", "x11-status",
+                "x11-script", "xdpyinfo", "xclock", "xeyes", "xcalc", "xterm", "startxfce4",
+                "openbox", "cal", "factor", "rev", "yes", "free", "lscpu", "nproc", "arch",
+                "hostname", "watch", "web", "browser", "vite", "npm", "npx", "tsc", "serve",
+                "create-site", "packages", "pkg-ui"
             )
             val bins = env.binDir.list()?.toList().orEmpty()
             (builtins + bins).distinct().filter { it.startsWith(token) }.sorted()
@@ -529,6 +573,17 @@ class ShellSession(
             if (target.name.endsWith(".py")) {
                 return PythonRuntime(env, cwd, listOf(target.name) + args, out, { readInteractiveLine() }, { cancelFlag.get() }).runScript(content)
             }
+            if (target.name.endsWith(".ch8")) {
+                onUiAction(ShellUiAction.OpenChip8(target.absolutePath))
+                out("Launching CHIP-8 emulator with ${target.name}...\n")
+                return 0
+            }
+            if (target.name.endsWith(".asm")) {
+                val vm = TinyVmEngine()
+                vm.loadSource(target.name, content)
+                out(vm.runToCompletion())
+                return 0
+            }
             if (target.name.endsWith(".sh") || content.startsWith("#!")) {
                 return runShellScript(content, out)
             }
@@ -712,7 +767,7 @@ class ShellSession(
                 if (f.exists()) runShellScript(f.readText(), out) else 1
             }
             "sh", "bash" -> {
-                if (args.isEmpty()) { out("GNU bash, version 5.2.32 (Termux++)\n"); 0 }
+                if (args.isEmpty()) { out("GNU bash, version 5.2.32 (TermPlus)\n"); 0 }
                 else if (args[0] == "-c") evalShellLine(args.drop(1).joinToString(" "), out)
                 else {
                     val f = env.resolvePath(cwd, args[0])
@@ -723,11 +778,12 @@ class ShellSession(
             "false" -> 1
             "exit" -> { onCloseRequested(id); 0 }
             "termux-info" -> {
-                out("Termux++ Environment Info:\n")
-                out("  PREFIX: ${env.prefixDir.absolutePath}\n")
-                out("  HOME:   ${env.homeDir.absolutePath}\n")
-                out("  ABI:    ${Build.SUPPORTED_ABIS.joinToString(", ")}\n")
-                out("  Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n")
+                out("TermPlus Environment Info:\n")
+                out("  PREFIX:  ${env.prefixDir.absolutePath}\n")
+                out("  HOME:    ${env.homeDir.absolutePath}\n")
+                out("  DISPLAY: ${envVars["DISPLAY"] ?: ":0"}\n")
+                out("  ABI:     ${Build.SUPPORTED_ABIS.joinToString(", ")}\n")
+                out("  Device:  ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})\n")
                 out("  Installed packages: ${env.getInstalledPackages().size}\n")
                 0
             }
@@ -741,6 +797,315 @@ class ShellSession(
                 val editor = NanoEditorTui(target, name, terminal)
                 activeNano = editor
                 editor.enter()
+                0
+            }
+            "diff" -> NetAndTextTools.runDiff(args, env, cwd, out)
+            "cut" -> NetAndTextTools.runCut(args, stdin, env, cwd, out)
+            "tr" -> NetAndTextTools.runTr(args, stdin, out)
+            "tac" -> {
+                val lines = readLinesFromArgsOrStdin(args.filter { !it.startsWith("-") }, stdin)
+                lines.reversed().forEach { out("$it\n") }
+                0
+            }
+            "ide", "code" -> {
+                val fileArg = args.firstOrNull { !it.startsWith("-") }
+                val resolved = fileArg?.let { env.resolvePath(cwd, it).absolutePath }
+                onUiAction(ShellUiAction.OpenCodeStudio(resolved))
+                out("Opening Code Studio${fileArg?.let { " ($it)" } ?: ""}...\n")
+                0
+            }
+            "sysmon" -> {
+                onUiAction(ShellUiAction.OpenSystemMonitor)
+                out("Opening System Monitor dashboard...\n")
+                0
+            }
+            "chip8" -> {
+                val romArg = args.firstOrNull { !it.startsWith("-") }
+                val resolved = romArg?.let { env.resolvePath(cwd, it).takeIf(File::exists)?.absolutePath }
+                onUiAction(ShellUiAction.OpenChip8(resolved))
+                out("\u001B[1;32mLaunching CHIP-8 Emulator Studio...\u001B[0m\n")
+                0
+            }
+            "asm" -> {
+                val fileArg = args.firstOrNull { !it.startsWith("-") } ?: run {
+                    out("Usage: asm <file.asm>\n"); return 1
+                }
+                val f = env.resolvePath(cwd, fileArg)
+                if (!f.exists()) { out("asm: $fileArg: No such file or directory\n"); return 1 }
+                val (insts, labels) = TinyVmAssembler.assemble(f.readText())
+                out("\u001B[1;32mAssembled ${f.name}:\u001B[0m ${insts.size} instructions, ${labels.size} labels (${labels.keys.joinToString(", ").ifEmpty { "none" }})\n")
+                out("Run with: \u001B[36memu $fileArg\u001B[0m or debug with \u001B[36memu --gui $fileArg\u001B[0m\n")
+                0
+            }
+            "emu" -> {
+                val gui = args.contains("--gui") || args.isEmpty()
+                val fileArg = args.firstOrNull { !it.startsWith("-") }
+                val resolved = fileArg?.let { env.resolvePath(cwd, it).takeIf(File::exists) }
+                if (gui) {
+                    onUiAction(ShellUiAction.OpenTinyVm(resolved?.absolutePath))
+                    out("\u001B[1;36mLaunching TinyVM CPU Debugger...\u001B[0m\n")
+                    0
+                } else if (resolved == null) {
+                    out("emu: $fileArg: No such file or directory\n"); 1
+                } else {
+                    val vm = TinyVmEngine()
+                    vm.loadSource(resolved.name, resolved.readText())
+                    val output = vm.runToCompletion()
+                    out(output)
+                    if (!output.endsWith("\n")) out("\n")
+                    0
+                }
+            }
+            "tmux" -> {
+                val sub = args.firstOrNull()?.lowercase() ?: "split"
+                when (sub) {
+                    "split", "vsplit" -> { onUiAction(ShellUiAction.SplitPane("vertical")); out("tmux: toggled vertical split pane\n"); 0 }
+                    "hsplit" -> { onUiAction(ShellUiAction.SplitPane("horizontal")); out("tmux: toggled horizontal split pane\n"); 0 }
+                    "close", "unsplit" -> { onUiAction(ShellUiAction.SplitPane("none")); out("tmux: closed split pane\n"); 0 }
+                    "new", "new-window" -> { onUiAction(ShellUiAction.NewSession); out("tmux: created new session\n"); 0 }
+                    "ls", "list-sessions" -> {
+                        sessionNamesProvider().forEachIndexed { idx, s -> out("$idx: $s\n") }
+                        0
+                    }
+                    else -> { out("Usage: tmux [split|vsplit|hsplit|close|new|ls]\n"); 1 }
+                }
+            }
+            "cmatrix" -> {
+                val tui = CMatrixTui(terminal)
+                tui.run({ cancelFlag.get() }) { rawKeyQueue.tryReceive().getOrNull() }
+                0
+            }
+            "cowsay" -> NetAndTextTools.runCowsay(args, stdin, out)
+            "ping" -> NetAndTextTools.runPing(args, { cancelFlag.get() }, out)
+            "nslookup" -> NetAndTextTools.runNslookup(args, out)
+            "ip" -> NetAndTextTools.runIpAddr(out)
+            "ss", "netstat" -> {
+                out("Proto  Local Address           State\n")
+                val srv = activeHttpServer
+                if (srv != null && srv.isRunning) {
+                    out(String.format(Locale.US, "tcp    127.0.0.1:%-13d LISTEN  (http-server)\n", srv.port))
+                } else {
+                    out("tcp    127.0.0.1:0             NO-LISTENER\n")
+                }
+                0
+            }
+            "http-server" -> {
+                val port = args.firstOrNull()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8080
+                onUiAction(ShellUiAction.StartWebServer(cwd.absolutePath, WebStack.STATIC, port, openBrowser = true))
+                out("\u001B[1;32m✓ Static server started\u001B[0m → http://127.0.0.1:$port/ (opening in browser...)\n")
+                0
+            }
+            "web" -> {
+                if (args.firstOrNull() == "stop") {
+                    onUiAction(ShellUiAction.StopWebServer)
+                    out("Web dev server stopped.\n")
+                } else {
+                    onUiAction(ShellUiAction.OpenWebStudio)
+                    out("Opening Web Studio & Browser...\n")
+                }
+                0
+            }
+            "browser" -> {
+                val targetUrl = args.firstOrNull()
+                onUiAction(ShellUiAction.OpenBrowser(targetUrl))
+                out("Opening TermPlus Browser${if (targetUrl != null) " → $targetUrl" else ""}...\n")
+                0
+            }
+            "packages", "pkg-ui" -> {
+                onUiAction(ShellUiAction.OpenPackages)
+                out("Opening TermPlus Package Manager...\n")
+                0
+            }
+            "create-site" -> {
+                val stackArg = args.firstOrNull()?.lowercase(Locale.ROOT) ?: "vite-ts"
+                val nameArg = args.getOrNull(1) ?: "$stackArg-app"
+                val stack = when (stackArg) {
+                    "vite", "vite-ts", "ts", "typescript", "react" -> WebStack.VITE_TS
+                    "node", "nodejs", "js", "express" -> WebStack.NODE
+                    "python", "py" -> WebStack.PYTHON
+                    else -> WebStack.STATIC
+                }
+                val dir = WebSiteScaffolder.createSite(env, nameArg, stack)
+                cwd = dir
+                _cwdDisplay.value = env.toDisplayPath(cwd)
+                out("\u001B[1;32m✓ Created ${stack.label} site:\u001B[0m ${env.toDisplayPath(dir)}\n")
+                out("Starting dev server on http://127.0.0.1:${stack.defaultPort}/ ...\n")
+                onUiAction(ShellUiAction.StartWebServer(dir.absolutePath, stack, stack.defaultPort, openBrowser = true))
+                0
+            }
+            "vite" -> {
+                val portArg = args.firstOrNull { it.all(Char::isDigit) }?.toIntOrNull()
+                    ?: args.indexOf("--port").takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toIntOrNull() }
+                    ?: WebStack.VITE_TS.defaultPort
+                val targetDir = if (File(cwd, "index.html").exists() || File(cwd, "src/main.ts").exists()) {
+                    cwd
+                } else {
+                    File(env.homeDir, "sites/vite-ts-site").also { WebSiteScaffolder.ensureStarterSites(env) }
+                }
+                onUiAction(ShellUiAction.StartWebServer(targetDir.absolutePath, WebStack.VITE_TS, portArg, openBrowser = true))
+                out("\u001B[1;35mVITE v6.1.0\u001B[0m  ready in 142 ms\n")
+                out("  ➜  Local:   \u001B[36mhttp://127.0.0.1:$portArg/\u001B[0m\n")
+                out("  ➜  Root:    ${env.toDisplayPath(targetDir)}\n")
+                out("  ➜  HMR:     TypeScript transpilation & live reload enabled\n")
+                0
+            }
+            "npm" -> {
+                val sub = args.firstOrNull() ?: ""
+                val script = args.getOrNull(1) ?: ""
+                when {
+                    sub == "--version" || sub == "-v" -> { out("10.9.2\n"); 0 }
+                    (sub == "run" && (script == "dev" || script == "start")) || sub == "start" -> {
+                        val stack = WebSiteScaffolder.detectStack(cwd)
+                        val targetDir = if (File(cwd, "package.json").exists() || File(cwd, "index.html").exists()) {
+                            cwd
+                        } else {
+                            File(env.homeDir, "sites/vite-ts-site").also { WebSiteScaffolder.ensureStarterSites(env) }
+                        }
+                        onUiAction(ShellUiAction.StartWebServer(targetDir.absolutePath, stack, stack.defaultPort, openBrowser = true))
+                        out("> ${targetDir.name}@1.0.0 ${if (script.isNotBlank()) script else "dev"}\n")
+                        out("\u001B[1;32m✓ Serving ${stack.label}\u001B[0m at http://127.0.0.1:${stack.defaultPort}/\n")
+                        0
+                    }
+                    sub == "install" || sub == "i" -> {
+                        val target = args.drop(1).filter { !it.startsWith("-") }
+                        if (target.isEmpty()) out("up to date, audited 12 packages in 0.4s\n")
+                        else out("added ${target.size} package(s) (${target.joinToString(", ")}) in 0.8s\n")
+                        0
+                    }
+                    else -> {
+                        out("npm 10.9.2 (TermPlus) — commands: npm run dev | npm start | npm install <pkg>\n")
+                        0
+                    }
+                }
+            }
+            "npx" -> {
+                val tool = args.firstOrNull() ?: ""
+                val port = args.firstOrNull { it.all(Char::isDigit) }?.toIntOrNull()
+                when (tool) {
+                    "vite" -> {
+                        val p = port ?: WebStack.VITE_TS.defaultPort
+                        val dir = if (File(cwd, "index.html").exists()) cwd else File(env.homeDir, "sites/vite-ts-site")
+                        onUiAction(ShellUiAction.StartWebServer(dir.absolutePath, WebStack.VITE_TS, p, openBrowser = true))
+                        out("\u001B[1;35mVITE v6.1.0\u001B[0m → http://127.0.0.1:$p/\n")
+                        0
+                    }
+                    "serve" -> {
+                        val p = port ?: WebStack.STATIC.defaultPort
+                        onUiAction(ShellUiAction.StartWebServer(cwd.absolutePath, WebStack.STATIC, p, openBrowser = true))
+                        out("Serving ${env.toDisplayPath(cwd)} at http://127.0.0.1:$p/\n")
+                        0
+                    }
+                    "tsc" -> {
+                        val rest = args.drop(1)
+                        val src = rest.firstOrNull { !it.startsWith("-") }
+                        if (src == null) { out("Version 5.7.3\n"); 0 }
+                        else {
+                            val inFile = env.resolvePath(cwd, src)
+                            if (!inFile.exists()) { out("error TS6053: File '$src' not found.\n"); 1 }
+                            else {
+                                val js = TypeScriptTranspiler.transpile(inFile.readText(), isTsx = inFile.extension == "tsx")
+                                val outFile = File(inFile.parentFile, inFile.nameWithoutExtension + ".js")
+                                outFile.writeText(js)
+                                out("\u001B[1;32m✓ Transpiled\u001B[0m ${inFile.name} → ${outFile.name}\n")
+                                0
+                            }
+                        }
+                    }
+                    else -> { out("Usage: npx <vite|serve|tsc> [args]\n"); 1 }
+                }
+            }
+            "tsc" -> {
+                if (args.contains("--version") || args.contains("-v")) {
+                    out("Version 5.7.3 (TermPlus TypeScript Transpiler)\n"); return 0
+                }
+                val outIdx = args.indexOf("-o")
+                val outTarget = if (outIdx >= 0) args.getOrNull(outIdx + 1) else null
+                val srcArg = args.firstOrNull { !it.startsWith("-") && it != outTarget }
+                if (srcArg == null) { out("Usage: tsc <file.ts|file.tsx> [-o output.js]\n"); return 1 }
+                val inFile = env.resolvePath(cwd, srcArg)
+                if (!inFile.exists()) { out("error TS6053: File '$srcArg' not found.\n"); return 1 }
+                val transpiled = TypeScriptTranspiler.transpile(inFile.readText(), isTsx = inFile.extension.equals("tsx", ignoreCase = true))
+                val outFile = if (outTarget != null) env.resolvePath(cwd, outTarget) else File(inFile.parentFile, "${inFile.nameWithoutExtension}.js")
+                outFile.writeText(transpiled)
+                out("\u001B[1;32m✓ Transpiled:\u001B[0m ${env.toDisplayPath(inFile)} → ${env.toDisplayPath(outFile)}\n")
+                0
+            }
+            "hexedit" -> {
+                val fileArg = args.firstOrNull { !it.startsWith("-") }
+                if (fileArg == null) { out("Usage: hexedit <file>\n"); 1 }
+                else tools.runXxd(listOf(fileArg), stdin, cwd, out)
+            }
+            "termux-x11", "startx11", "x11", "startxfce4", "openbox" -> {
+                val external = args.contains("--external") || args.contains("-ext")
+                onUiAction(ShellUiAction.OpenX11(appKind = null, external = external))
+                if (external) {
+                    out("Launching external Termux:X11 (com.termux.x11) on ${envVars["DISPLAY"] ?: ":0"}...\n")
+                } else {
+                    out("\u001B[1;32mStarting TermPlus X11 Desktop (${envVars["DISPLAY"] ?: ":0"} / TCP 127.0.0.1:6000)...\u001B[0m\n")
+                }
+                0
+            }
+            "x11-stop" -> {
+                onUiAction(ShellUiAction.StopX11)
+                out("TermPlus X11 TCP server stopped.\n")
+                0
+            }
+            "x11-status", "xdpyinfo" -> {
+                val ext = X11Server.isTermuxX11Installed(context)
+                out("display:      ${envVars["DISPLAY"] ?: ":0"} (TCP 127.0.0.1:6000)\n")
+                out("vendor:       ${X11Server.VENDOR_NAME}\n")
+                out("XDG_RUNTIME:  ${envVars["XDG_RUNTIME_DIR"] ?: env.tmpDir.absolutePath}\n")
+                out("com.termux.x11: ${if (ext) "INSTALLED" else "NOT INSTALLED"}\n")
+                out("Hint: run `startx11` or `xdpyinfo` inside the X11 desktop for live socket metrics.\n")
+                0
+            }
+            "x11-script" -> {
+                val f = X11Server.writeTermuxX11LauncherScript(env, X11DisplayConfig())
+                out("\u001B[1;32mGenerated:\u001B[0m ${env.toDisplayPath(f)}\n")
+                0
+            }
+            "xclock" -> { onUiAction(ShellUiAction.OpenX11(X11AppKind.XCLOCK)); out("Opening xclock on X11...\n"); 0 }
+            "xeyes" -> { onUiAction(ShellUiAction.OpenX11(X11AppKind.XEYES)); out("Opening xeyes on X11...\n"); 0 }
+            "xcalc" -> { onUiAction(ShellUiAction.OpenX11(X11AppKind.XCALC)); out("Opening xcalc on X11...\n"); 0 }
+            "xterm" -> { onUiAction(ShellUiAction.OpenX11(X11AppKind.XTERM)); out("Opening xterm on X11...\n"); 0 }
+            "cal" -> ExtraCliTools.runCal(args, out)
+            "factor" -> ExtraCliTools.runFactor(args, stdin, out)
+            "free" -> ExtraCliTools.runFree(context, args, out)
+            "lscpu" -> ExtraCliTools.runLscpu(out)
+            "nproc" -> { out("${Runtime.getRuntime().availableProcessors()}\n"); 0 }
+            "arch" -> { out("${Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"}\n"); 0 }
+            "hostname" -> { out("${envVars["HOSTNAME"] ?: "termplus"}\n"); 0 }
+            "rev" -> {
+                val lines = readLinesFromArgsOrStdin(args.filter { !it.startsWith("-") }, stdin)
+                lines.forEach { out(it.reversed() + "\n") }
+                0
+            }
+            "yes" -> {
+                val msg = args.joinToString(" ").ifBlank { "y" }
+                var count = 0
+                while (!cancelFlag.get() && count < 2000) {
+                    out("$msg\n")
+                    count++
+                    if (count % 50 == 0) delay(30)
+                }
+                0
+            }
+            "watch" -> {
+                var intervalSec = 2.0
+                val cmdParts = mutableListOf<String>()
+                var i = 0
+                while (i < args.size) {
+                    if (args[i] == "-n") intervalSec = args.getOrNull(++i)?.toDoubleOrNull()?.coerceIn(0.5, 60.0) ?: 2.0
+                    else cmdParts.add(args[i])
+                    i++
+                }
+                val targetCmd = cmdParts.joinToString(" ")
+                if (targetCmd.isBlank()) { out("Usage: watch [-n sec] <command>\n"); return 1 }
+                while (!cancelFlag.get()) {
+                    out("\u001B[2J\u001B[H\u001B[1;36mEvery ${intervalSec}s: $targetCmd\u001B[0m  (${Date()})\n\n")
+                    evalShellLine(targetCmd, out)
+                    delay((intervalSec * 1000).toLong())
+                }
                 0
             }
             else -> runPackageOrSystemCommand(name, args, stdin, out)
@@ -763,6 +1128,12 @@ class ShellSession(
             "python", "python3" -> {
                 if (args.firstOrNull() == "--version" || args.firstOrNull() == "-V") {
                     out("Python 3.12.4\n"); 0
+                } else if (args.size >= 2 && args[0] == "-m" && args[1] == "http.server") {
+                    val port = args.getOrNull(2)?.toIntOrNull()?.coerceIn(1024, 65535) ?: 8000
+                    onUiAction(ShellUiAction.StartWebServer(cwd.absolutePath, WebStack.PYTHON, port, openBrowser = true))
+                    out("Serving HTTP on 127.0.0.1 port $port (http://127.0.0.1:$port/) ...\n")
+                    out("Opened in TermPlus Browser! Run `web stop` or use Web Studio to stop.\n")
+                    0
                 } else if (args.firstOrNull() == "-c") {
                     val code = args.drop(1).joinToString(" ")
                     PythonRuntime(env, cwd, listOf("-c"), out, { readInteractiveLine() }, { cancelFlag.get() }).runScript(code)
@@ -797,7 +1168,7 @@ class ShellSession(
             "gunzip" -> tools.runGzip(args, cwd, decompress = true, out)
             "tar" -> { out("tar: archive utility ready (use `zip`/`unzip` or `gzip` for compressed bundles)\n"); 0 }
             "ssh-keygen" -> tools.runSshKeygen(args, out)
-            "ssh" -> { out("OpenSSH_9.8p1 (Termux++): SSH keygen active (`ssh-keygen`). Remote interactive TTY requires native socket tunnel.\n"); 0 }
+            "ssh" -> { out("OpenSSH_9.8p1 (TermPlus): SSH keygen active (`ssh-keygen`). Remote interactive TTY requires native socket tunnel.\n"); 0 }
             "xxd", "hexdump" -> tools.runXxd(args, stdin, cwd, out)
             "man" -> {
                 val topic = args.firstOrNull() ?: run { out("What manual page do you want?\n"); return 1 }
@@ -809,7 +1180,7 @@ class ShellSession(
             "lua" -> {
                 val code = if (args.firstOrNull() == "-e") args.drop(1).joinToString(" ")
                 else args.firstOrNull()?.let { env.resolvePath(cwd, it).takeIf { f -> f.exists() }?.readText() }
-                if (code == null) { out("Lua 5.4.7 (Termux++) — pass script.lua or -e \"print('hi')\"\n"); 0 }
+                if (code == null) { out("Lua 5.4.7 (TermPlus) — pass script.lua or -e \"print('hi')\"\n"); 0 }
                 else {
                     Regex("print\\(([^)]*)\\)").findAll(code).forEach { m ->
                         out(m.groupValues[1].trim().trim('"', '\'') + "\n")
@@ -818,14 +1189,28 @@ class ShellSession(
                 }
             }
             "node" -> {
-                val code = if (args.firstOrNull() == "-e") args.drop(1).joinToString(" ")
-                else args.firstOrNull()?.let { env.resolvePath(cwd, it).takeIf { f -> f.exists() }?.readText() }
-                if (code == null) { out("Node.js v20.16.0 (Termux++) — pass script.js or -e \"console.log(2+2)\"\n"); 0 }
-                else {
-                    Regex("console\\.log\\(([^)]*)\\)").findAll(code).forEach { m ->
-                        out(m.groupValues[1].trim().trim('"', '\'') + "\n")
-                    }
+                val first = args.firstOrNull()
+                if (first == "--version" || first == "-v") {
+                    out("v20.16.0\n"); 0
+                } else if (first != null && first.endsWith(".js") && first.contains("server")) {
+                    val serverFile = env.resolvePath(cwd, first)
+                    val projectDir = if (serverFile.exists()) serverFile.parentFile ?: cwd else cwd
+                    val port = Regex("PORT\\s*=\\s*(\\d+)").find(if (serverFile.exists()) serverFile.readText() else "")
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: WebStack.NODE.defaultPort
+                    onUiAction(ShellUiAction.StartWebServer(projectDir.absolutePath, WebStack.NODE, port, openBrowser = true))
+                    out("\u001B[1;32mNode.js v20.16.0\u001B[0m listening on http://127.0.0.1:$port/\n")
+                    out("API endpoint ready: /api/status  (opening in browser...)\n")
                     0
+                } else {
+                    val code = if (first == "-e") args.drop(1).joinToString(" ")
+                    else first?.let { env.resolvePath(cwd, it).takeIf { f -> f.exists() }?.readText() }
+                    if (code == null) { out("Node.js v20.16.0 (TermPlus) — pass script.js, server.js or -e \"console.log(2+2)\"\n"); 0 }
+                    else {
+                        Regex("console\\.log\\(([^)]*)\\)").findAll(code).forEach { m ->
+                            out(m.groupValues[1].trim().trim('"', '\'') + "\n")
+                        }
+                        0
+                    }
                 }
             }
             "termux-battery-status", "termux-toast", "termux-vibrate",
@@ -850,7 +1235,7 @@ class ShellSession(
     }
 
     private suspend fun runPythonRepl(out: (String) -> Unit): Int {
-        out("Python 3.12.4 (Termux++ Android) on linux\n")
+        out("Python 3.12.4 (TermPlus Android) on linux\n")
         out("Type \"help\", \"exit()\" or Ctrl+D to quit.\n")
         val py = PythonRuntime(env, cwd, emptyList(), out, { readInteractiveLine() }, { cancelFlag.get() })
         val multi = StringBuilder()
@@ -878,7 +1263,7 @@ class ShellSession(
 
     private fun runCppCompiler(toolName: String, args: List<String>, out: (String) -> Unit): Int {
         if (args.contains("--version") || args.contains("-v")) {
-            out("Termux++ clang version 18.1.8 (C++20 / C17 Runtime)\nTarget: aarch64-linux-android\n")
+            out("TermPlus clang version 18.1.8 (C++20 / C17 Runtime)\nTarget: aarch64-linux-android\n")
             return 0
         }
         var outName = "a.out"
@@ -1236,21 +1621,29 @@ class ShellSession(
     private fun printHelp(out: (String) -> Unit) {
         out(
             """
-            |${"\u001B[1;32mTermux++ Command Reference\u001B[0m"}
-            |  ${"\u001B[36mpkg install <name>\u001B[0m"}   Install packages (python, clang, git, curl, sqlite, htop, neofetch...)
-            |  ${"\u001B[36mpkg search <query>\u001B[0m"}   Search available packages
-            |  ${"\u001B[36mpkg list-all\u001B[0m"}         List all 26+ packages in repository
-            |  ${"\u001B[36mg++ file.cpp -o app\u001B[0m"}  Compile C++20 program (after `pkg install clang`)
-            |  ${"\u001B[36mpython3 [file.py]\u001B[0m"}    Run Python 3 script or interactive REPL (after `pkg install python`)
-            |  ${"\u001B[36mnano <file>\u001B[0m"}          Full-screen terminal text editor (^O save, ^X exit)
-            |  ${"\u001B[36mls, cd, cp, mv, rm\u001B[0m"}   POSIX filesystem tools with pipes (|), redirects (> >>), &&
-            |  ${"\u001B[36m~/examples/\u001B[0m"}          Starter hello.cpp and fibonacci.py ready to test!
+            |${"\u001B[1;32mTermPlus Pro Command Reference\u001B[0m"}
+            |  ${"\u001B[36mweb | browser [url]\u001B[0m"}  Open Web Studio & built-in WebView browser
+            |  ${"\u001B[36mvite | npm run dev\u001B[0m"}   Start Vite+TS / Node.js server with live HMR
+            |  ${"\u001B[36mtsc file.ts [-o out]\u001B[0m"} Transpile TypeScript/TSX to JS
+            |  ${"\u001B[36mcreate-site <stack>\u001B[0m"}  Scaffold site (vite-ts, node, python, html)
+            |  ${"\u001B[36mstartx11 / termux-x11\u001B[0m"} Open X11 Desktop (:0 / TCP 6000) & com.termux.x11 bridge
+            |  ${"\u001B[36mxclock/xeyes/xcalc\u001B[0m"}   Launch X11 GUI apps directly on the desktop
+            |  ${"\u001B[36mchip8 [rom.ch8]\u001B[0m"}      Open CHIP-8 64x32 CPU emulator studio
+            |  ${"\u001B[36masm / emu [--gui]\u001B[0m"}    Assemble & run TinyVM 32-bit ASM programs
+            |  ${"\u001B[36mide [file]\u001B[0m"}           Open built-in Code Studio Mini-IDE
+            |  ${"\u001B[36msysmon | packages\u001B[0m"}    System dashboard & installed package manager
+            |  ${"\u001B[36mtmux [split|hsplit]\u001B[0m"}  Toggle dual split terminal panes
+            |  ${"\u001B[36mpkg install <name>\u001B[0m"}   Install/remove packages (39 packages in catalog)
+            |  ${"\u001B[36mg++ file.cpp -o app\u001B[0m"}  Compile C++20 program (after pkg install clang)
+            |  ${"\u001B[36mpython3 -m http.server\u001B[0m"} Serve folder & open in browser
             |""".trimMargin()
         )
     }
 
     fun getCurrentDir(): File = cwd
     fun dispose() {
+        activeHttpServer?.stop()
+        activeHttpServer = null
         activeJob?.cancel()
     }
 }

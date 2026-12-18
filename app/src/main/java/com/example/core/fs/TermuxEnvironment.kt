@@ -1,6 +1,11 @@
 package com.example.core.fs
 
 import android.content.Context
+import com.example.core.emulator.Chip8Emulator
+import com.example.core.emulator.TinyVmAssembler
+import com.example.core.tools.WebSiteScaffolder
+import com.example.core.x11.X11DisplayConfig
+import com.example.core.x11.X11Server
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,6 +37,8 @@ class TermuxEnvironment(val context: Context) {
                 homeDir,
                 File(homeDir, ".termux"),
                 File(homeDir, "examples"),
+                File(homeDir, "roms"),
+                File(homeDir, "logs"),
                 prefixDir,
                 binDir,
                 libDir,
@@ -50,16 +57,18 @@ class TermuxEnvironment(val context: Context) {
             if (!bashrc.exists()) {
                 bashrc.writeText(
                     """
-                    # Termux++ ~/.bashrc
+                    # TermPlus ~/.bashrc
                     export TERM=xterm-256color
                     export LANG=en_US.UTF-8
                     export EDITOR=nano
+                    export DISPLAY=:0
                     alias ll='ls -la'
                     alias la='ls -A'
                     alias l='ls -CF'
                     alias cls='clear'
                     alias py='python3'
                     alias cpp='g++'
+                    alias x11='startx11'
                     """.trimIndent() + "\n"
                 )
             }
@@ -72,7 +81,7 @@ class TermuxEnvironment(val context: Context) {
             val sourcesList = File(etcDir, "apt/sources.list")
             if (!sourcesList.exists()) {
                 sourcesList.writeText(
-                    "# Termux++ package repository\ndeb https://packages.termux-cpp.local/apt/termux-main stable main\n"
+                    "# TermPlus package repository\ndeb https://packages.termplus.local/apt/termux-main stable main\n"
                 )
             }
 
@@ -93,7 +102,7 @@ class TermuxEnvironment(val context: Context) {
                     using namespace std;
 
                     int main() {
-                        cout << "=== Termux++ C++20 Runtime ===" << endl;
+                        cout << "=== TermPlus C++20 Runtime ===" << endl;
                         vector<int> nums = {42, 7, 19, 3, 99, 12};
                         sort(nums.begin(), nums.end());
                         cout << "Sorted: ";
@@ -123,12 +132,56 @@ class TermuxEnvironment(val context: Context) {
                             a, b = b, a + b
                         return res
 
-                    print(f"Python {sys.version} on Termux++")
+                    print(f"Python {sys.version} on TermPlus")
                     print("Fibonacci(10):", fib(10))
                     print("Squares:", [x * x for x in range(1, 8)])
                     print(f"pi = {math.pi:.5f}")
                     """.trimIndent() + "\n"
                 )
+            }
+
+            val demoAsm = File(homeDir, "examples/demo.asm")
+            if (!demoAsm.exists()) {
+                demoAsm.writeText(TinyVmAssembler.presetPrograms["Fibonacci (ASM)"].orEmpty() + "\n")
+            }
+
+            val demoHtml = File(homeDir, "examples/index.html")
+            if (!demoHtml.exists()) {
+                demoHtml.writeText(
+                    """
+                    <!DOCTYPE html>
+                    <html lang="fr">
+                    <head>
+                      <meta charset="utf-8" />
+                      <title>TermPlus HTTP Server</title>
+                      <style>
+                        body { background:#0b0e11; color:#e6edf3; font-family:monospace; padding:32px; }
+                        h1 { color:#00e676; }
+                        code { color:#38bdf8; }
+                      </style>
+                    </head>
+                    <body>
+                      <h1>TermPlus Local Server</h1>
+                      <p>Serveur HTTP actif depuis <code>~/examples</code> !</p>
+                    </body>
+                    </html>
+                    """.trimIndent() + "\n"
+                )
+            }
+
+            val x11Script = File(homeDir, "start-termux-x11.sh")
+            if (!x11Script.exists()) {
+                X11Server.writeTermuxX11LauncherScript(this, X11DisplayConfig())
+            }
+
+            WebSiteScaffolder.ensureStarterSites(this)
+
+            val romsDir = File(homeDir, "roms")
+            for (rom in Chip8Emulator.builtinRoms()) {
+                val romFile = File(romsDir, "${rom.id}.ch8")
+                if (!romFile.exists()) {
+                    romFile.writeBytes(rom.bytes)
+                }
             }
 
             if (!dpkgStatusFile.exists()) {
@@ -140,7 +193,7 @@ class TermuxEnvironment(val context: Context) {
                 .forEach { cmd ->
                     val bin = File(binDir, cmd)
                     if (!bin.exists()) {
-                        bin.writeText("#!/system/bin/sh\n# Termux++ builtin: $cmd\n")
+                        bin.writeText("#!/system/bin/sh\n# TermPlus builtin: $cmd\n")
                         bin.setExecutable(true)
                     }
                 }
@@ -148,26 +201,28 @@ class TermuxEnvironment(val context: Context) {
     }
 
     fun defaultMotdText(): String =
-        "\u001B[1;32mWelcome to Termux++!\u001B[0m\n\n" +
-            "\u001B[36mDocs:\u001B[0m       help | man <cmd>\n" +
-            "\u001B[36mCommunity:\u001B[0m  POSIX + C++20 + Python 3\n\n" +
-            "\u001B[1mWorking with packages:\u001B[0m\n" +
-            " \u001B[32m*\u001B[0m Search:   pkg search <query>\n" +
-            " \u001B[32m*\u001B[0m Install:  pkg install <package>\n" +
-            " \u001B[32m*\u001B[0m Upgrade:  pkg upgrade\n\n" +
-            "\u001B[2mTry:\u001B[0m pkg install python clang git curl neofetch\n"
+        "\u001B[1;32mWelcome to TermPlus Pro!\u001B[0m \u001B[2mv2.2 • Web + X11 Ready\u001B[0m\n\n" +
+            "\u001B[36mWeb & Browser:\u001B[0m web | vite | npm run dev | tsc | browser\n" +
+            "\u001B[36mTermux:X11:\u001B[0m    startx11 | termux-x11 | xdpyinfo\n" +
+            "\u001B[36mEmulateurs:\u001B[0m   chip8 | asm <f.asm> | emu [--gui]\n" +
+            "\u001B[36mStudio Pro:\u001B[0m   ide [file] | sysmon | tmux split\n" +
+            "\u001B[36mOutils:\u001B[0m       cal | factor | free | lscpu | watch\n\n" +
+            "\u001B[2mSites prêts:\u001B[0m ~/sites/vite-ts-site · node-site · python-site\n"
 
     fun baseEnvMap(): MutableMap<String, String> = mutableMapOf(
         "HOME" to homeDir.absolutePath,
         "PREFIX" to prefixDir.absolutePath,
         "TMPDIR" to tmpDir.absolutePath,
+        "XDG_RUNTIME_DIR" to tmpDir.absolutePath,
+        "DISPLAY" to ":0",
+        "PULSE_SERVER" to "127.0.0.1",
         "PATH" to "${binDir.absolutePath}:/system/bin:/system/xbin",
         "TERM" to "xterm-256color",
         "COLORTERM" to "truecolor",
         "LANG" to "en_US.UTF-8",
         "SHELL" to "${binDir.absolutePath}/bash",
         "USER" to "u0_a100",
-        "HOSTNAME" to "termux-cpp",
+        "HOSTNAME" to "termplus",
         "EDITOR" to "nano"
     )
 

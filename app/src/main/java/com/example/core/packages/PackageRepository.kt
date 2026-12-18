@@ -24,7 +24,7 @@ class PackageRepository(private val env: TermuxEnvironment) {
     val catalog: List<TermuxPackage> = listOf(
         TermuxPackage("bash", "5.2.32", "Shell", "GNU Bourne Again SHell (POSIX)", listOf("bash", "sh"), 1120, essential = true),
         TermuxPackage("coreutils", "9.5", "Base", "GNU file, shell and text utilities", listOf("ls", "cat", "cp", "mv", "rm", "mkdir", "touch", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "base64", "sha256sum", "md5sum"), 2480, essential = true),
-        TermuxPackage("termux-tools", "1.43.0", "Base", "Basic system utilities for Termux++", listOf("termux-info", "clear", "pkg"), 180, essential = true),
+        TermuxPackage("termux-tools", "1.43.0", "Base", "Basic system utilities for TermPlus", listOf("termux-info", "clear", "pkg"), 180, essential = true),
         TermuxPackage("apt", "2.8.0", "Base", "Commandline package manager", listOf("apt", "apt-get", "dpkg"), 1420, essential = true),
         TermuxPackage("nano", "8.1", "Editor", "Small, friendly interactive terminal text editor", listOf("nano"), 540, essential = true),
 
@@ -212,9 +212,123 @@ class PackageRepository(private val env: TermuxEnvironment) {
             id = "man",
             version = "1.14.6",
             category = "Docs",
-            description = "On-line manual pager for installed Termux++ commands",
+            description = "On-line manual pager for installed TermPlus commands",
             binaries = listOf("man"),
             sizeKb = 520
+        ),
+        TermuxPackage(
+            id = "chip8",
+            version = "2.1.0",
+            category = "Emulators",
+            description = "Real CHIP-8 CPU virtual console (64×32 display, hex keypad, 4 ROMs + SAF .ch8)",
+            binaries = listOf("chip8"),
+            sizeKb = 380,
+            aliases = listOf("chip-8")
+        ),
+        TermuxPackage(
+            id = "asm-vm",
+            version = "1.5.0",
+            category = "Emulators",
+            description = "TinyVM 32-bit register CPU emulator & two-pass assembler debugger",
+            binaries = listOf("asm", "emu"),
+            sizeKb = 460,
+            aliases = listOf("tinyvm", "nasm")
+        ),
+        TermuxPackage(
+            id = "net-tools",
+            version = "2.10.0",
+            category = "Network",
+            description = "ping, nslookup, ip, ss, netstat & local HTTP static file server",
+            binaries = listOf("ping", "nslookup", "ip", "ss", "netstat", "http-server"),
+            sizeKb = 890,
+            aliases = listOf("iproute2", "dnsutils")
+        ),
+        TermuxPackage(
+            id = "tmux",
+            version = "3.4",
+            category = "System",
+            description = "Terminal multiplexer for split panes (vsplit/hsplit) and sessions",
+            binaries = listOf("tmux"),
+            sizeKb = 720
+        ),
+        TermuxPackage(
+            id = "cmatrix",
+            version = "2.0",
+            category = "Fun",
+            description = "Animated scrolling Matrix digital rain screensaver for terminal",
+            binaries = listOf("cmatrix"),
+            sizeKb = 110
+        ),
+        TermuxPackage(
+            id = "cowsay",
+            version = "3.7.0",
+            category = "Fun",
+            description = "Configurable speaking ASCII cow generator",
+            binaries = listOf("cowsay"),
+            sizeKb = 95
+        ),
+        TermuxPackage(
+            id = "hexedit",
+            version = "1.6",
+            category = "Dev Tools",
+            description = "Quick binary file viewer and hex inspector",
+            binaries = listOf("hexedit"),
+            sizeKb = 175
+        ),
+        TermuxPackage(
+            id = "termux-x11",
+            version = "1.03.10",
+            category = "X11 GUI",
+            description = "Termux:X11 display server (:0 TCP 6000) & external com.termux.x11 bridge",
+            binaries = listOf("termux-x11", "startx11", "x11-status", "x11-stop", "x11-script"),
+            sizeKb = 1480,
+            aliases = listOf("x11", "x11-repo")
+        ),
+        TermuxPackage(
+            id = "xfce4",
+            version = "4.18.0",
+            category = "X11 GUI",
+            description = "TermPlus X11 Desktop shell with taskbar, launcher & floating window manager",
+            binaries = listOf("startxfce4", "openbox"),
+            sizeKb = 4200,
+            dependencies = listOf("termux-x11")
+        ),
+        TermuxPackage(
+            id = "xorg-utils",
+            version = "1.4.0",
+            category = "X11 GUI",
+            description = "Classic X11 GUI apps: xterm, xclock, xeyes, xcalc & xdpyinfo",
+            binaries = listOf("xterm", "xclock", "xeyes", "xcalc", "xdpyinfo"),
+            sizeKb = 760,
+            dependencies = listOf("termux-x11")
+        ),
+        TermuxPackage(
+            id = "vite",
+            version = "6.1.0",
+            category = "Web",
+            description = "Lightning-fast frontend dev server with TypeScript transpilation & live reload",
+            binaries = listOf("vite"),
+            sizeKb = 3400,
+            dependencies = listOf("nodejs")
+        ),
+        TermuxPackage(
+            id = "typescript",
+            version = "5.7.3",
+            category = "Web",
+            description = "TypeScript compiler (tsc) to transpile .ts/.tsx modules into JavaScript",
+            binaries = listOf("tsc"),
+            sizeKb = 4100,
+            aliases = listOf("tsc", "ts")
+        ),
+        TermuxPackage(
+            id = "npm",
+            version = "10.9.2",
+            category = "Web",
+            description = "Node Package Manager runner (npm run dev, npx serve/vite)",
+            binaries = listOf("npm", "npx", "serve"),
+            sizeKb = 2850,
+            dependencies = listOf("nodejs"),
+            aliases = listOf("npx", "serve")
         )
     )
 
@@ -322,7 +436,7 @@ class PackageRepository(private val env: TermuxEnvironment) {
     private fun materializePackageFiles(pkg: TermuxPackage) {
         for (bin in pkg.binaries) {
             val f = File(env.binDir, bin)
-            f.writeText("#!/system/bin/sh\n# Termux++ runtime binary: $bin (${pkg.id} ${pkg.version})\n")
+            f.writeText("#!/system/bin/sh\n# TermPlus runtime binary: $bin (${pkg.id} ${pkg.version})\n")
             f.setExecutable(true)
         }
         when (pkg.id) {
@@ -330,15 +444,15 @@ class PackageRepository(private val env: TermuxEnvironment) {
                 val inc = File(env.includeDir, "c++/v1")
                 inc.mkdirs()
                 mapOf(
-                    "iostream" to "// Termux++ C++20 <iostream>\n#pragma once\n",
-                    "vector" to "// Termux++ C++20 <vector>\n#pragma once\n",
-                    "string" to "// Termux++ C++20 <string>\n#pragma once\n",
-                    "cmath" to "// Termux++ C++20 <cmath>\n#pragma once\n",
-                    "algorithm" to "// Termux++ C++20 <algorithm>\n#pragma once\n",
-                    "fstream" to "// Termux++ C++20 <fstream>\n#pragma once\n",
-                    "map" to "// Termux++ C++20 <map>\n#pragma once\n",
-                    "iomanip" to "// Termux++ C++20 <iomanip>\n#pragma once\n",
-                    "sstream" to "// Termux++ C++20 <sstream>\n#pragma once\n"
+                    "iostream" to "// TermPlus C++20 <iostream>\n#pragma once\n",
+                    "vector" to "// TermPlus C++20 <vector>\n#pragma once\n",
+                    "string" to "// TermPlus C++20 <string>\n#pragma once\n",
+                    "cmath" to "// TermPlus C++20 <cmath>\n#pragma once\n",
+                    "algorithm" to "// TermPlus C++20 <algorithm>\n#pragma once\n",
+                    "fstream" to "// TermPlus C++20 <fstream>\n#pragma once\n",
+                    "map" to "// TermPlus C++20 <map>\n#pragma once\n",
+                    "iomanip" to "// TermPlus C++20 <iomanip>\n#pragma once\n",
+                    "sstream" to "// TermPlus C++20 <sstream>\n#pragma once\n"
                 ).forEach { (name, content) ->
                     File(inc, name).writeText(content)
                 }
@@ -346,15 +460,20 @@ class PackageRepository(private val env: TermuxEnvironment) {
             "python" -> {
                 env.pythonSitePackagesDir.mkdirs()
                 File(env.pythonSitePackagesDir, "README.txt").writeText(
-                    "Termux++ Python 3.12 site-packages directory.\nUse `pip install <package>` or place .py modules here.\n"
+                    "TermPlus Python 3.12 site-packages directory.\nUse `pip install <package>` or place .py modules here.\n"
                 )
             }
             "man" -> {
                 val man1 = File(env.shareDir, "man/man1")
                 man1.mkdirs()
-                File(man1, "pkg.1").writeText("PKG(1) - Termux++ package manager\nCommands: search, install, uninstall, list-installed, list-all, show, update, upgrade\n")
+                File(man1, "pkg.1").writeText("PKG(1) - TermPlus package manager\nCommands: search, install, uninstall, list-installed, list-all, show, update, upgrade\n")
                 File(man1, "clang++.1").writeText("CLANG++(1) - C++20 compiler and runtime\nUsage: g++ [options] file.cpp -o output\n")
-                File(man1, "python3.1").writeText("PYTHON3(1) - Python 3.12 interpreter & REPL\nUsage: python3 [script.py] | python3 -c \"code\"\n")
+                File(man1, "python3.1").writeText("PYTHON3(1) - Python 3.12 interpreter & REPL\nUsage: python3 [script.py] | python3 -c \"code\" | python3 -m http.server [port]\n")
+                File(man1, "chip8.1").writeText("CHIP8(1) - CHIP-8 CPU Emulator\nUsage: chip8 [rom.ch8]\nLaunches the 64x32 hardware-accurate CHIP-8 console studio.\n")
+                File(man1, "emu.1").writeText("EMU(1) - TinyVM 32-bit Register CPU & Assembler\nUsage: asm <file.asm> | emu [--gui] [file.asm]\n")
+                File(man1, "tmux.1").writeText("TMUX(1) - Split Pane Multiplexer\nUsage: tmux [split|vsplit|hsplit|close|new|ls]\n")
+                File(man1, "termux-x11.1").writeText("TERMUX-X11(1) - Embedded X11 Server (:0 / TCP 6000) & com.termux.x11 bridge\nUsage: startx11 | termux-x11 [--external] | xdpyinfo | xclock | xeyes | xcalc\n")
+                File(man1, "vite.1").writeText("VITE(1) - TermPlus Local Web Dev Server (Vite + TS HMR)\nUsage: vite [dev|preview|port] | npm run dev | tsc <file.ts> [-o out.js] | web | browser <url>\n")
             }
         }
     }

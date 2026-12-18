@@ -806,7 +806,7 @@ class PythonRuntime(
                 }
             ))
             "sys" -> PyModule("sys", mutableMapOf(
-                "version" to "3.12.4 (Termux++ Android)",
+                "version" to "3.12.4 (TermPlus Android)",
                 "platform" to "linux-aarch64-termux",
                 "argv" to scriptArgs.toMutableList(),
                 "exit" to PyBuiltinFn("sys.exit") { p, _ -> throw PyExit(p.firstOrNull()?.let { toLong(it).toInt() } ?: 0) }

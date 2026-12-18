@@ -239,7 +239,7 @@ class HtopTui(
 
         val cores = Runtime.getRuntime().availableProcessors().coerceAtMost(8)
         val sb = StringBuilder("\u001B[H")
-        sb.append("\u001B[1;36mhtop 3.3.0 - Termux++ (${Build.MODEL})\u001B[0m\u001B[K\r\n")
+        sb.append("\u001B[1;36mhtop 3.3.0 - TermPlus (${Build.MODEL})\u001B[0m\u001B[K\r\n")
         for (c in 0 until cores) {
             val pct = (12 + ((tick * 13 + c * 29) % 58))
             val barWidth = (cols - 22).coerceIn(10, 32)

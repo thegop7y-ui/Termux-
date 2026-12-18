@@ -55,9 +55,12 @@ fun ExtraKeysBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(scheme.extraKeysBg)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(scheme.extraKeysBg.copy(alpha = 0.96f))
+            .border(1.dp, scheme.foreground.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         AnimatedVisibility(visible = showCodingRow) {
             val symbols = listOf('{', '}', '(', ')', '[', ']', '<', '>', '|', '&', ';', '=', '"', '\'', '\\', '#')
@@ -145,16 +148,16 @@ private fun ExtraKeyButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (active) scheme.extraKeyActive.copy(alpha = 0.22f) else scheme.extraKeyCap
-    val border = if (active) scheme.extraKeyActive else Color.Transparent
+    val bg = if (active) scheme.extraKeyActive.copy(alpha = 0.24f) else scheme.extraKeyCap
+    val border = if (active) scheme.extraKeyActive.copy(alpha = 0.85f) else scheme.foreground.copy(alpha = 0.08f)
     val textColor = if (active) scheme.extraKeyActive else scheme.foreground
 
     Box(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .border(1.dp, border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

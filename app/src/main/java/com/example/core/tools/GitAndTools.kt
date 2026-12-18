@@ -86,7 +86,7 @@ class ToolsExecutor(
 
         return withContext(Dispatchers.IO) {
             try {
-                val rb = Request.Builder().url(fullUrl).header("User-Agent", "curl/8.9.1 Termux++")
+                val rb = Request.Builder().url(fullUrl).header("User-Agent", "curl/8.9.1 TermPlus")
                 headers.forEach { (k, v) -> rb.addHeader(k, v) }
                 if (headOnly) {
                     rb.head()
@@ -339,7 +339,7 @@ class ToolsExecutor(
                                 val summary = info.optString("summary", "")
                                 onPrint("  Downloading $pkg-$ver (PyPI metadata verified)\n")
                                 File(siteDir, "${pkg.replace('-', '_')}.py").writeText(
-                                    "# Installed via pip on Termux++ ($pkg $ver)\n# $summary\n__version__ = '$ver'\n"
+                                    "# Installed via pip on TermPlus ($pkg $ver)\n# $summary\n__version__ = '$ver'\n"
                                 )
                                 onPrint("\u001B[32mSuccessfully installed $pkg-$ver\u001B[0m\n")
                                 0
@@ -403,7 +403,7 @@ class ToolsExecutor(
             if (inlineSql.isNotEmpty()) {
                 for (q in inlineSql.joinToString(" ").split(";")) execOne(q)
             } else {
-                onPrint("SQLite version 3.46.1 (Termux++)\nEnter \".quit\" to exit.\n")
+                onPrint("SQLite version 3.46.1 (TermPlus)\nEnter \".quit\" to exit.\n")
                 while (true) {
                     onPrint("sqlite> ")
                     val line = onReadLine() ?: break
@@ -478,7 +478,7 @@ class ToolsExecutor(
                 }.toString(2) + "\n")
             }
             "termux-toast" -> {
-                val msg = args.joinToString(" ").ifEmpty { "Termux++" }
+                val msg = args.joinToString(" ").ifEmpty { "TermPlus" }
                 bridge.showToast(msg)
             }
             "termux-vibrate" -> {

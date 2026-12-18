@@ -1,6 +1,6 @@
 {
-  "name": "Termux++",
-  "description": "Terminal Linux/POSIX avancé avec gestionnaire de paquets pkg, compilateur/exécuteur C++, interpréteur Python 3, éditeur nano, sqlite3 et outils système.",
+  "name": "TermPlus",
+  "description": "Terminal Linux/POSIX avancé avec compatibilité Termux:X11, bureau graphique intégré, émulateurs CHIP-8/TinyVM, Code Studio, C++20 et Python 3.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

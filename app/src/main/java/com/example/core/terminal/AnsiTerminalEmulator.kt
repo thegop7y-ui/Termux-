@@ -27,6 +27,8 @@ data class TerminalCell(
     val style: CellStyle = CellStyle()
 )
 
+data class SearchMatch(val lineIndex: Int, val startCol: Int, val endCol: Int)
+
 data class TerminalScreenSnapshot(
     val lines: List<List<TerminalCell>>,
     val scrollbackCount: Int,
@@ -44,7 +46,7 @@ data class TerminalScreenSnapshot(
 class AnsiTerminalEmulator(
     initialCols: Int = 80,
     initialRows: Int = 24,
-    private val maxScrollback: Int = 2500
+    private val maxScrollback: Int = 3000
 ) {
     private var cols = initialCols.coerceIn(20, 240)
     private var rows = initialRows.coerceIn(8, 120)
@@ -60,8 +62,18 @@ class AnsiTerminalEmulator(
 
     private var usingAlt = false
     private var cursorVisible = true
+    private var autoWrap = true
     private var title = "bash"
     private var currentStyle = CellStyle()
+
+    // Scroll region (0-based, inclusive)
+    private var scrollTop = 0
+    private var scrollBottom = rows - 1
+
+    // Saved cursor state (ESC 7/8 and CSI s/u)
+    private var savedRow = 0
+    private var savedCol = 0
+    private var savedStyle = CellStyle()
 
     private enum class ParseState { GROUND, ESC, CSI, OSC, OSC_ESC }
     private var parseState = ParseState.GROUND
@@ -107,6 +119,8 @@ class AnsiTerminalEmulator(
             primaryCursorCol = primaryCursorCol.coerceIn(0, cols - 1)
             altCursorRow = altCursorRow.coerceIn(0, rows - 1)
             altCursorCol = altCursorCol.coerceIn(0, cols - 1)
+            scrollTop = 0
+            scrollBottom = rows - 1
             emitLocked()
         }
     }
@@ -143,8 +157,29 @@ class AnsiTerminalEmulator(
             primaryGrid = createGrid(rows, cols)
             primaryCursorRow = 0
             primaryCursorCol = 0
+            scrollTop = 0
+            scrollBottom = rows - 1
             emitLocked()
         }
+    }
+
+    fun search(query: String, ignoreCase: Boolean = true): List<SearchMatch> {
+        if (query.isEmpty()) return emptyList()
+        val snap = _snapshot.value
+        val matches = mutableListOf<SearchMatch>()
+        val needle = if (ignoreCase) query.lowercase() else query
+        snap.lines.forEachIndexed { lineIdx, row ->
+            val raw = rowToTrimmedString(row)
+            val hay = if (ignoreCase) raw.lowercase() else raw
+            var from = 0
+            while (from <= hay.length - needle.length) {
+                val found = hay.indexOf(needle, from)
+                if (found < 0) break
+                matches.add(SearchMatch(lineIdx, found, found + needle.length))
+                from = found + maxOf(1, needle.length)
+            }
+        }
+        return matches
     }
 
     fun getPlainText(): String = synchronized(lock) {
@@ -185,7 +220,7 @@ class AnsiTerminalEmulator(
                     while (cursorCol < target) putPrintableLocked(' ')
                 }
                 '\r' -> cursorCol = 0
-                '\n' -> lineFeedLocked()
+                '\n', '\u000B', '\u000C' -> lineFeedLocked()
                 else -> if (ch.code >= 32) putPrintableLocked(ch)
             }
 
@@ -198,8 +233,36 @@ class AnsiTerminalEmulator(
                     oscBuffer.clear()
                     parseState = ParseState.OSC
                 }
+                '7' -> {
+                    savedRow = cursorRow
+                    savedCol = cursorCol
+                    savedStyle = currentStyle
+                    parseState = ParseState.GROUND
+                }
+                '8' -> {
+                    cursorRow = savedRow.coerceIn(0, rows - 1)
+                    cursorCol = savedCol.coerceIn(0, cols - 1)
+                    currentStyle = savedStyle
+                    parseState = ParseState.GROUND
+                }
+                'M' -> {
+                    reverseIndexLocked()
+                    parseState = ParseState.GROUND
+                }
+                'D' -> {
+                    lineFeedLocked()
+                    parseState = ParseState.GROUND
+                }
+                'E' -> {
+                    cursorCol = 0
+                    lineFeedLocked()
+                    parseState = ParseState.GROUND
+                }
                 'c' -> {
                     currentStyle = CellStyle()
+                    scrollTop = 0
+                    scrollBottom = rows - 1
+                    autoWrap = true
                     clearScreenLocked()
                     parseState = ParseState.GROUND
                 }
@@ -239,8 +302,12 @@ class AnsiTerminalEmulator(
 
     private fun putPrintableLocked(ch: Char) {
         if (cursorCol >= cols) {
-            cursorCol = 0
-            lineFeedLocked()
+            if (autoWrap) {
+                cursorCol = 0
+                lineFeedLocked()
+            } else {
+                cursorCol = cols - 1
+            }
         }
         val grid = activeGrid()
         val row = cursorRow.coerceIn(0, rows - 1)
@@ -250,18 +317,46 @@ class AnsiTerminalEmulator(
     }
 
     private fun lineFeedLocked() {
-        if (cursorRow < rows - 1) {
+        val top = scrollTop.coerceIn(0, rows - 1)
+        val bottom = scrollBottom.coerceIn(top, rows - 1)
+        if (cursorRow == bottom) {
+            scrollRegionUpLocked(top, bottom, 1)
+        } else if (cursorRow < rows - 1) {
             cursorRow++
-        } else {
-            val grid = activeGrid()
-            val top = grid.removeAt(0)
-            if (!usingAlt) {
-                primaryScrollback.addLast(top)
+        }
+    }
+
+    private fun reverseIndexLocked() {
+        val top = scrollTop.coerceIn(0, rows - 1)
+        val bottom = scrollBottom.coerceIn(top, rows - 1)
+        if (cursorRow == top) {
+            scrollRegionDownLocked(top, bottom, 1)
+        } else if (cursorRow > 0) {
+            cursorRow--
+        }
+    }
+
+    private fun scrollRegionUpLocked(top: Int, bottom: Int, count: Int) {
+        val grid = activeGrid()
+        val n = count.coerceIn(1, bottom - top + 1)
+        repeat(n) {
+            val removed = grid.removeAt(top)
+            if (!usingAlt && top == 0 && bottom == rows - 1) {
+                primaryScrollback.addLast(removed)
                 while (primaryScrollback.size > maxScrollback) {
                     primaryScrollback.removeFirst()
                 }
             }
-            grid.add(createRow(cols))
+            grid.add(bottom, createRow(cols))
+        }
+    }
+
+    private fun scrollRegionDownLocked(top: Int, bottom: Int, count: Int) {
+        val grid = activeGrid()
+        val n = count.coerceIn(1, bottom - top + 1)
+        repeat(n) {
+            grid.removeAt(bottom)
+            grid.add(top, createRow(cols))
         }
     }
 
@@ -295,6 +390,7 @@ class AnsiTerminalEmulator(
         if (isPrivate) {
             val mode = params.firstOrNull() ?: return
             when (mode) {
+                7 -> autoWrap = (finalChar == 'h')
                 25 -> cursorVisible = (finalChar == 'h')
                 1049, 47, 1047 -> {
                     if (finalChar == 'h' && !usingAlt) {
@@ -302,14 +398,19 @@ class AnsiTerminalEmulator(
                         altGrid = createGrid(rows, cols)
                         altCursorRow = 0
                         altCursorCol = 0
+                        scrollTop = 0
+                        scrollBottom = rows - 1
                     } else if (finalChar == 'l' && usingAlt) {
                         usingAlt = false
+                        scrollTop = 0
+                        scrollBottom = rows - 1
                     }
                 }
             }
             return
         }
 
+        val grid = activeGrid()
         when (finalChar) {
             'A' -> cursorRow = (cursorRow - p(0, 1)).coerceAtLeast(0)
             'B' -> cursorRow = (cursorRow + p(0, 1)).coerceAtMost(rows - 1)
@@ -323,17 +424,68 @@ class AnsiTerminalEmulator(
                 cursorRow = (cursorRow - p(0, 1)).coerceAtLeast(0)
                 cursorCol = 0
             }
-            'G' -> cursorCol = (p(0, 1) - 1).coerceIn(0, cols - 1)
+            'G', '`' -> cursorCol = (p(0, 1) - 1).coerceIn(0, cols - 1)
+            'd' -> cursorRow = (p(0, 1) - 1).coerceIn(0, rows - 1)
             'H', 'f' -> {
                 cursorRow = (p(0, 1) - 1).coerceIn(0, rows - 1)
                 cursorCol = (p(1, 1) - 1).coerceIn(0, cols - 1)
             }
+            's' -> {
+                savedRow = cursorRow
+                savedCol = cursorCol
+                savedStyle = currentStyle
+            }
+            'u' -> {
+                cursorRow = savedRow.coerceIn(0, rows - 1)
+                cursorCol = savedCol.coerceIn(0, cols - 1)
+                currentStyle = savedStyle
+            }
+            'r' -> {
+                val t = (p(0, 1) - 1).coerceIn(0, rows - 1)
+                val b = (p(1, rows) - 1).coerceIn(t, rows - 1)
+                scrollTop = t
+                scrollBottom = b
+                cursorRow = 0
+                cursorCol = 0
+            }
+            'S' -> scrollRegionUpLocked(scrollTop, scrollBottom, p(0, 1))
+            'T' -> scrollRegionDownLocked(scrollTop, scrollBottom, p(0, 1))
+            'L' -> {
+                val bottom = scrollBottom.coerceIn(cursorRow, rows - 1)
+                scrollRegionDownLocked(cursorRow.coerceIn(0, bottom), bottom, p(0, 1))
+            }
+            'M' -> {
+                val bottom = scrollBottom.coerceIn(cursorRow, rows - 1)
+                scrollRegionUpLocked(cursorRow.coerceIn(0, bottom), bottom, p(0, 1))
+            }
+            '@' -> {
+                val row = grid[cursorRow.coerceIn(0, rows - 1)]
+                val n = p(0, 1).coerceAtMost(cols - cursorCol)
+                repeat(n) {
+                    row.add(cursorCol.coerceIn(0, cols - 1), TerminalCell(' ', currentStyle))
+                    row.removeAt(cols)
+                }
+            }
+            'P' -> {
+                val row = grid[cursorRow.coerceIn(0, rows - 1)]
+                val n = p(0, 1).coerceAtMost(cols - cursorCol)
+                repeat(n) {
+                    row.removeAt(cursorCol.coerceIn(0, cols - 1))
+                    row.add(TerminalCell())
+                }
+            }
+            'X' -> {
+                val row = grid[cursorRow.coerceIn(0, rows - 1)]
+                val end = (cursorCol + p(0, 1)).coerceAtMost(cols)
+                for (c in cursorCol.coerceIn(0, cols - 1) until end) {
+                    row[c] = TerminalCell(' ', currentStyle)
+                }
+            }
             'J' -> {
                 val mode = params.firstOrNull() ?: 0
-                val grid = activeGrid()
                 when (mode) {
                     0 -> {
-                        for (c in cursorCol until cols) grid[cursorRow][c] = TerminalCell()
+                        for (c in cursorCol.coerceIn(0, cols) until cols) grid[cursorRow][c] = TerminalCell()
                         for (r in (cursorRow + 1) until rows) grid[r] = createRow(cols)
                     }
                     1 -> {
@@ -348,7 +500,7 @@ class AnsiTerminalEmulator(
             }
             'K' -> {
                 val mode = params.firstOrNull() ?: 0
-                val row = activeGrid()[cursorRow.coerceIn(0, rows - 1)]
+                val row = grid[cursorRow.coerceIn(0, rows - 1)]
                 when (mode) {
                     0 -> for (c in cursorCol.coerceAtLeast(0) until cols) row[c] = TerminalCell()
                     1 -> for (c in 0..cursorCol.coerceAtMost(cols - 1)) row[c] = TerminalCell()
